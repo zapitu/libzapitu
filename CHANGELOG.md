@@ -1,3 +1,12 @@
+# [1.0.0-alpha.28](https://github.com/zapitu/libzapitu/compare/v1.0.0-alpha.27...v1.0.0-alpha.28) (2026-12-28)
+
+
+### Features
+
+* **link-preview:** enhance link preview functionality with improved HTML handling and thumbnail fetching ([298ca44](https://github.com/zapitu/libzapitu/commit/298ca441d5135509123e5b75679011ae5a8a8f98))
+
+
+
 # [1.0.0-alpha.27](https://github.com/zapitu/libzapitu/compare/v1.0.0-alpha.26...v1.0.0-alpha.27) (2026-11-26)
 
 
