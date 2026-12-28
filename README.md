@@ -602,7 +602,8 @@ await sock.sendMessage(
 1. By default, wa does not have link generation when sent from the web
 2. Baileys has a function to generate the content for these link previews
 3. To enable this function's usage, add `link-preview-js` as a dependency to your project with `yarn add link-preview-js`
-4. Send a link:
+4. Previews only read `text/html` responses, limited to 2 MiB after decompression. Preview images are limited to 5 MiB.
+5. Send a link:
 ```ts
 await sock.sendMessage(
     jid,

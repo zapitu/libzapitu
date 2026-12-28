@@ -1,17 +1,13 @@
-import { AxiosRequestConfig } from 'axios'
+import axios, { AxiosRequestConfig } from 'axios'
+import { Readable } from 'stream'
 import { WAMediaUploadFunction, WAUrlInfo } from '../Types'
 import { ILogger } from './logger'
 import { prepareWAMessageMedia } from './messages'
-import { extractImageThumb, getHttpStream } from './messages-media'
+import { extractImageThumb } from './messages-media'
 
 const THUMBNAIL_WIDTH_PX = 192
-
-/** Fetches an image and generates a thumbnail for it */
-const getCompressedJpegThumbnail = async (url: string, { thumbnailWidth, fetchOpts }: URLGenerationOptions) => {
-	const stream = await getHttpStream(url, fetchOpts)
-	const result = await extractImageThumb(stream, thumbnailWidth)
-	return result
-}
+const MAX_HTML_BYTES = 2 * 1024 * 1024
+const MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024
 
 export type URLGenerationOptions = {
 	thumbnailWidth: number
@@ -25,9 +21,90 @@ export type URLGenerationOptions = {
 	logger?: ILogger
 }
 
+const fetchPreviewResource = async (url: string, fetchOpts: URLGenerationOptions['fetchOpts']) => {
+	const controller = new AbortController()
+	const timeout = setTimeout(() => controller.abort(), fetchOpts.timeout)
+	const headers = new Headers()
+	try {
+		for (const [name, value] of Object.entries(fetchOpts.headers || {})) {
+			if (value !== null && value !== undefined && value !== false) {
+				headers.set(name, String(value))
+			}
+		}
+
+		const response = await fetch(url, { headers, signal: controller.signal, redirect: 'follow' })
+		const contentType = response.headers.get('content-type')
+		if (!contentType || contentType.split(';', 1)[0].trim().toLowerCase() !== 'text/html') {
+			await response.body?.cancel()
+			return undefined
+		}
+
+		const contentLength = response.headers.get('content-length')
+		if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > MAX_HTML_BYTES) {
+			await response.body?.cancel()
+			throw new Error(`Link preview resource exceeds ${MAX_HTML_BYTES} bytes`)
+		}
+
+		const chunks: Buffer[] = []
+		let size = 0
+		if (response.body) {
+			const reader = response.body.getReader()
+			while (true) {
+				const { done, value: chunk } = await reader.read()
+				if (done) {
+					break
+				}
+
+				size += chunk.length
+				if (size > MAX_HTML_BYTES) {
+					throw new Error(`Link preview resource exceeds ${MAX_HTML_BYTES} bytes`)
+				}
+
+				chunks.push(Buffer.from(chunk))
+			}
+		}
+
+		return { data: Buffer.concat(chunks, size), url: response.url, contentType }
+	} finally {
+		controller.abort()
+		clearTimeout(timeout)
+	}
+}
+
+const fetchThumbnail = async (url: string, fetchOpts: URLGenerationOptions['fetchOpts']) => {
+	const controller = new AbortController()
+	const timeout = setTimeout(() => controller.abort(), fetchOpts.timeout)
+	let stream: Readable | undefined
+	try {
+		const response = await axios.get<Readable>(url, { ...fetchOpts, responseType: 'stream', signal: controller.signal })
+		stream = response.data
+		const contentLength = response.headers['content-length']
+		if (contentLength && /^\d+$/.test(String(contentLength)) && Number(contentLength) > MAX_THUMBNAIL_BYTES) {
+			throw new Error(`Link preview thumbnail exceeds ${MAX_THUMBNAIL_BYTES} bytes`)
+		}
+
+		const chunks: Buffer[] = []
+		let size = 0
+		for await (const chunk of stream) {
+			size += chunk.length
+			if (size > MAX_THUMBNAIL_BYTES) {
+				throw new Error(`Link preview thumbnail exceeds ${MAX_THUMBNAIL_BYTES} bytes`)
+			}
+
+			chunks.push(chunk)
+		}
+
+		return Buffer.concat(chunks, size)
+	} finally {
+		stream?.destroy()
+		controller.abort()
+		clearTimeout(timeout)
+	}
+}
+
 /**
  * Given a piece of text, checks for any URL present, generates link preview for the same and returns it
- * Return undefined if the fetch failed or no URL was found
+ * Returns undefined if the response is not HTML or has no title. Fetch errors are propagated.
  * @param text first matched URL in text
  * @returns the URL info required to generate link preview
  */
@@ -39,38 +116,21 @@ export const getUrlInfo = async (
 	}
 ): Promise<WAUrlInfo | undefined> => {
 	try {
-		// retries
-		const retries = 0
-		const maxRetry = 5
-
-		const { getLinkPreview } = await import('link-preview-js')
+		const { getPreviewFromContent } = await import('link-preview-js')
 		let previewLink = text
 		if (!text.startsWith('https://') && !text.startsWith('http://')) {
 			previewLink = 'https://' + previewLink
 		}
 
-		const info = await getLinkPreview(previewLink, {
-			...opts.fetchOpts,
-			followRedirects: 'follow',
-			handleRedirects: (baseURL: string, forwardedURL: string) => {
-				const urlObj = new URL(baseURL)
-				const forwardedURLObj = new URL(forwardedURL)
-				if (retries >= maxRetry) {
-					return false
-				}
+		const resource = await fetchPreviewResource((opts.fetchOpts.proxyUrl || '') + previewLink, opts.fetchOpts)
+		if (!resource) {
+			return undefined
+		}
 
-				if (
-					forwardedURLObj.hostname === urlObj.hostname ||
-					forwardedURLObj.hostname === 'www.' + urlObj.hostname ||
-					'www.' + forwardedURLObj.hostname === urlObj.hostname
-				) {
-					retries + 1
-					return true
-				} else {
-					return false
-				}
-			},
-			headers: opts.fetchOpts as {}
+		const info = await getPreviewFromContent({
+			url: opts.fetchOpts.proxyUrl ? resource.url.replace(opts.fetchOpts.proxyUrl, '') : resource.url,
+			headers: { 'content-type': resource.contentType },
+			data: resource.data.toString('utf8')
 		})
 		if (info && 'title' in info && info.title) {
 			const [image] = info.images
@@ -83,9 +143,10 @@ export const getUrlInfo = async (
 				originalThumbnailUrl: image
 			}
 
-			if (opts.uploadImage) {
+			if (opts.uploadImage && image) {
+				const thumbnail = await fetchThumbnail(image, opts.fetchOpts)
 				const { imageMessage } = await prepareWAMessageMedia(
-					{ image: { url: image } },
+					{ image: thumbnail },
 					{
 						upload: opts.uploadImage,
 						mediaTypeOverride: 'thumbnail-link',
@@ -96,7 +157,10 @@ export const getUrlInfo = async (
 				urlInfo.highQualityThumbnail = imageMessage || undefined
 			} else {
 				try {
-					urlInfo.jpegThumbnail = image ? (await getCompressedJpegThumbnail(image, opts)).buffer : undefined
+					if (image) {
+						const thumbnail = await fetchThumbnail(image, opts.fetchOpts)
+						urlInfo.jpegThumbnail = (await extractImageThumb(thumbnail, opts.thumbnailWidth)).buffer
+					}
 				} catch (error) {
 					opts.logger?.debug({ err: error.stack, url: previewLink }, 'error in generating thumbnail')
 				}
