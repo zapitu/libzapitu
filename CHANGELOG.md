@@ -1,3 +1,12 @@
+# [1.0.0-alpha.30](https://github.com/zapitu/libzapitu/compare/v1.0.0-alpha.29...v1.0.0-alpha.30) (2026-12-29)
+
+
+### Features
+
+* **worker:** improve worker error handling and cleanup process ([c498eac](https://github.com/zapitu/libzapitu/commit/c498eacba55683a7779a67340726d0465ca74cb2))
+
+
+
 # [1.0.0-alpha.29](https://github.com/zapitu/libzapitu/compare/v1.0.0-alpha.28...v1.0.0-alpha.29) (2026-12-29)
 
 
