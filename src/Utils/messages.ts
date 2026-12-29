@@ -22,7 +22,7 @@ import {
 	WAProto,
 	WATextMessage
 } from '../Types'
-import { isJidGroup, isJidNewsletter, isJidStatusBroadcast, jidNormalizedUser, jidDecode } from '../WABinary'
+import { isJidGroup, isJidNewsletter, isJidStatusBroadcast, jidNormalizedUser, jidDecode, jidEncode } from '../WABinary'
 import { sha256 } from './crypto'
 import { generateMessageIDV2, getKeyAuthor, unixTimestampSeconds } from './generics'
 import { ILogger } from './logger'
@@ -969,21 +969,22 @@ export const assertMediaContent = (content: proto.IMessage | null | undefined) =
 	return mediaContent
 }
 
-export const convertlidDevice = (jid:string, lid: string | null | undefined, meid:string | undefined, melid: string |undefined) =>{
-    const meLiidiser = jidDecode(melid)?.user;
-	const mejidUser = jidDecode(meid)?.user
-	const jidUser =  jidDecode(jid)?.user;
-	const jidDevice = jidDecode(jid)?.device;
-	if(jidUser===mejidUser){
-     return  jidDevice ? `${meLiidiser}:${jidDevice}@lid` : `${meLiidiser}@lid`;
-    }
-	if(jidUser===melid)
-	{
+export const convertlidDevice = (
+	jid: string,
+	lid: string | null | undefined,
+	meid: string | undefined,
+	melid: string | undefined
+) => {
+	const decoded = jidDecode(jid)
+	if (!decoded || decoded.server !== 's.whatsapp.net') {
 		return jid
 	}
 
-	if(!lid){ return jid}	
-	const lidUser = jidDecode(lid)?.user;		
-	return  jidDevice ? `${lidUser}:${jidDevice}@lid` : `${lidUser}@lid`;
+	const mapped = decoded.user === jidDecode(meid)?.user ? jidDecode(melid) : jidDecode(lid ?? undefined)
+	if (!mapped?.user || mapped.server !== 'lid') {
+		return jid
 	}
+
+	return jidEncode(mapped.user, 'lid', decoded.device)
+}
 

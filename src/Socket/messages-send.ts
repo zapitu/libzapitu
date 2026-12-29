@@ -293,10 +293,12 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					{
 						tag: 'key',
 						attrs: {},
-						content: jidsRequiringFetch.map(jid => ({
-							tag: 'user',
-							attrs: { jid }
-						}))
+						content: [...new Set(jidsRequiringFetch.map(jid => convertlidDevice(jid, lids, meid, melid)))].map(
+							jid => ({
+								tag: 'user',
+								attrs: { jid }
+							})
+						)
 					}
 				]
 			})
