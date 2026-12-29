@@ -223,6 +223,8 @@ const CACHE_SENTINEL = '__worker_cache__'
 
 interface WorkerSlot {
 	worker: Worker
+	/** Prevent duplicate cleanup from error, exit, and resize paths. */
+	failed: boolean
 	/** Number of active sockets on this worker */
 	load: number
 	/** Per-socket event emitters keyed by a unique socketId */
@@ -492,6 +494,7 @@ function spawnWorker(): WorkerSlot {
 
 	const slot: WorkerSlot = {
 		worker,
+		failed: false,
 		load: 0,
 		emitters: new Map(),
 		wsEmitters: new Map(),
@@ -606,20 +609,49 @@ function spawnWorker(): WorkerSlot {
 		for (const log of slot.loggers.values()) {
 			log.error({ err, workerPid: worker.threadId }, 'worker thread error')
 		}
-		const idx = slots.indexOf(slot)
-		if (idx !== -1) slots.splice(idx, 1)
+		failWorker(slot, new Error(`Worker thread error: ${err?.message || String(err)}`))
 	})
 
 	worker.on('exit', code => {
 		for (const log of slot.loggers.values()) {
 			log.info({ exitCode: code, workerPid: worker.threadId }, 'worker thread exited')
 		}
-		const idx = slots.indexOf(slot)
-		if (idx !== -1) slots.splice(idx, 1)
+		if (!slot.failed) {
+			failWorker(slot, new Error(`Worker thread exited unexpectedly (code ${code})`))
+		}
+	})
+
+	worker.on('messageerror', err => {
+		for (const log of slot.loggers.values()) {
+			log.error({ err, workerPid: worker.threadId }, 'worker message deserialization error')
+		}
+		failWorker(slot, new Error(`Worker message deserialization error: ${String(err)}`))
 	})
 
 	slots.push(slot)
 	return slot
+}
+
+function failWorker(slot: WorkerSlot, error: Error): void {
+	if (slot.failed) return
+	slot.failed = true
+
+	for (const socketId of [...slot.emitters.keys()]) {
+		const ev = slot.emitters.get(socketId)
+		const log = slot.loggers.get(socketId)
+
+		ev?.emit('connection.update', { connection: 'close', lastDisconnect: { error } })
+		ev?.emit('event', { 'connection.update': { connection: 'close', lastDisconnect: { error } } })
+		cleanupSocket(slot, socketId, log || createNoopLogger())
+	}
+
+	for (const [id, pending] of [...slot.pending]) {
+		slot.pending.delete(id)
+		pending.reject(error)
+	}
+
+	const idx = slots.indexOf(slot)
+	if (idx !== -1) slots.splice(idx, 1)
 }
 
 async function handleCallbackCall(
@@ -962,8 +994,17 @@ const makeWASocket = (config: UserFacingSocketConfig) => {
 		const id = nextReqId()
 		log.trace({ rpcId: id, method, argCount: args.length }, 'RPC call → worker')
 		return new Promise((resolve, reject) => {
+			if (slot.failed || !isSocketActive(slot, socketId)) {
+				reject(new Error(`Socket ${socketId} closed`))
+				return
+			}
 			slot.pending.set(id, { socketId, resolve, reject })
-			slot.worker.postMessage({ type: 'call', socketId, id, method, args })
+			try {
+				slot.worker.postMessage({ type: 'call', socketId, id, method, args })
+			} catch (err: any) {
+				slot.pending.delete(id)
+				reject(err instanceof Error ? err : new Error(String(err)))
+			}
 		})
 	}
 
@@ -1090,8 +1131,6 @@ function cleanupSocket(slot: WorkerSlot, socketId: number, log: ILogger): boolea
 	slot.load = Math.max(0, slot.load - 1)
 
 	log.info({ workerLoad: slot.load, poolSize: slots.length }, 'socket cleaned up')
-	return true
-
 	// If the worker is now idle and we're over capacity, terminate it
 	if (slot.load === 0 && slots.length > maxWorkers) {
 		const idx = slots.indexOf(slot)
@@ -1101,6 +1140,8 @@ function cleanupSocket(slot: WorkerSlot, socketId: number, log: ILogger): boolea
 			slot.worker.terminate()
 		}
 	}
+
+	return true
 }
 
 // ---------------------------------------------------------------------------
