@@ -1,3 +1,12 @@
+# [1.0.0-alpha.29](https://github.com/zapitu/libzapitu/compare/v1.0.0-alpha.28...v1.0.0-alpha.29) (2026-12-29)
+
+
+### Features
+
+* enhance device ID conversion and add tests for message session queries ([c1a8687](https://github.com/zapitu/libzapitu/commit/c1a8687a02e86b7108b02ded67292e496bcfa87e))
+
+
+
 # [1.0.0-alpha.28](https://github.com/zapitu/libzapitu/compare/v1.0.0-alpha.27...v1.0.0-alpha.28) (2026-12-28)
 
 
